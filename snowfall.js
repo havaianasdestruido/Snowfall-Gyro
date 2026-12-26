@@ -23,6 +23,12 @@ const CONFIG = {
   OSC_AMP_RANGE: 0.8,
   OSC_FREQ_BASE: 0.003,
   OSC_FREQ_RANGE: 0.007,
+  // Gyroscope / device-motion steering (see Snowfall options.gyro)
+  GYRO_WIND_STRENGTH: 0.12,    // px/ms of lateral wind at a full 90 degree tilt
+  GYRO_SMOOTHING: 0.08,        // low-pass factor per motion event (0-1)
+  GYRO_DEAD_ZONE: 0.04,        // ignore tilts below this fraction of gravity
+  GYRO_MIN_FALL_SCALE: 0.35,   // fall-speed scale when the screen faces up
+  GYRO_MAX_FALL_SCALE: 1.6,    // fall-speed scale when tilted past vertical
 };
 
 // ---------------------------------------------------------------------------
@@ -360,12 +366,29 @@ class Flake {
 const OVERLAY_CANVASES = new WeakSet();
 
 class Snowfall {
-  /** @param {HTMLElement[]} doms - elements that flakes can land on */
-  constructor(doms = []) {
+  /**
+   * @param {HTMLElement[]} doms - elements that flakes can land on
+   * @param {Object} [options]
+   * @param {boolean} [options.gyro=true] - steer the snow trajectory with
+   *   the device gyroscope / motion sensors: tilting the device sideways
+   *   blows the flakes that way, tilting it forward/back changes how fast
+   *   they fall. On iOS the motion permission is requested on the first
+   *   user tap (it cannot be granted without a gesture); call
+   *   {@link Snowfall#enableGyro} from your own button to ask sooner.
+   * @param {number} [options.gyroStrength=1] - multiplier for the tilt wind.
+   */
+  constructor(doms = [], options = {}) {
     this.flakes = [];
     /** @type {Array<{x:number, y:number, w:number, h:number}>} */
     this.sills = [];
-    this._doms = Array.from(doms);
+    // Tables never catch snow: a <table> passed as a landing target is
+    // ignored, including the page's main layout table (body > table),
+    // whose top edge would otherwise collect every flake at the top of
+    // the page. Non-table targets inside a table still work.
+    this._doms = Array.from(doms).filter(
+      (dom) => dom && dom.tagName !== 'TABLE' &&
+               !(dom.matches && dom.matches('body > table')),
+    );
     this._destroyed = false;
     this._refreshTimer = undefined;
     this.flakeGrid = new Grid(CONFIG.GRID_CELL_SIZE);
@@ -395,6 +418,15 @@ class Snowfall {
     this.max = Snowfall.computeFlakeCount(this._width, this._height);
     this._generateFlakes();
     this._bindLayoutHandlers();
+    this._gyroEnabled = options.gyro !== false;
+    this._gyroStrength = options.gyroStrength ?? 1;
+    // Smoothed gravity direction in screen space, as a fraction of g:
+    // _tiltX > 0 means the device leans right, _tiltY > 0 means the top
+    // of the screen leans away (snow falls faster, as if downhill).
+    this._tiltX = 0;
+    this._tiltY = 0;
+    this._gyroListening = false;
+    if (this._gyroEnabled) this._bindGyroHandlers();
     this._startAnimationLoop();
   }
 
@@ -554,8 +586,14 @@ class Snowfall {
 
       const previousX = flake.x;
       const previousY = flake.y;
-      flake.fall(delta);
+      flake.fall(delta * this._fallScale());
       flake.swing(delta, this.flakeGrid);
+      // Gyro wind: a sideways tilt blows every flake that way, on top of
+      // its own drift/sway. Bigger flakes catch slightly more wind.
+      if (this._tiltX !== 0) {
+        flake.x += delta * CONFIG.GYRO_WIND_STRENGTH * this._gyroStrength
+                 * this._tiltX * (0.6 + flake.size * 0.2);
+      }
 
       if (flake.landed(this.sillGrid, previousX, previousY)) {
         if (this.sills.length < CONFIG.MAX_SILLS) {
@@ -675,6 +713,101 @@ class Snowfall {
     }
   }
 
+  // ---- Gyroscope steering -------------------------------------------------
+
+  /** Fall-speed multiplier from the forward/back tilt. */
+  _fallScale() {
+    if (!this._gyroEnabled) return 1;
+    const scale = 1 + this._tiltY;
+    return Math.max(CONFIG.GYRO_MIN_FALL_SCALE,
+             Math.min(CONFIG.GYRO_MAX_FALL_SCALE, scale));
+  }
+
+  /**
+   * Ask for motion-sensor permission where the platform requires it
+   * (iOS Safari) and start listening. Safe to call repeatedly; resolves
+   * to whether gyro steering is active. Must be called from a user
+   * gesture on iOS, which is why the first tap does it automatically.
+   * @returns {Promise<boolean>}
+   */
+  async enableGyro() {
+    if (this._destroyed) return false;
+    this._gyroEnabled = true;
+    const needsPermission =
+      typeof window.DeviceOrientationEvent !== 'undefined' &&
+      typeof window.DeviceOrientationEvent.requestPermission === 'function';
+    if (needsPermission && !this._gyroListening) {
+      try {
+        const answer = await window.DeviceOrientationEvent.requestPermission();
+        if (answer !== 'granted') return false;
+      } catch (error) {
+        return false;
+      }
+    }
+    this._bindGyroHandlers();
+    return this._gyroListening;
+  }
+
+  /** Stop gyro steering; flakes go back to falling straight down. */
+  disableGyro() {
+    this._gyroEnabled = false;
+    this._tiltX = 0;
+    this._tiltY = 0;
+    this._unbindGyroHandlers();
+  }
+
+  _bindGyroHandlers() {
+    if (this._gyroListening || this._destroyed) return;
+    if (typeof window.DeviceOrientationEvent === 'undefined') {
+      return; // desktop without sensors: snow just falls straight
+    }
+    this._gyroListening = true;
+
+    // deviceorientation angles have a well-defined sign on every
+    // platform (unlike accelerationIncludingGravity): gamma > 0 when
+    // the right side of the device dips down, beta = 90 when the phone
+    // is upright, beta < 90 when the top leans back toward the viewer.
+    this._orientationHandler = (event) => {
+      if (event.gamma === null || event.beta === null) return;
+      const gamma = Math.max(-90, Math.min(90, event.gamma));
+      this._updateTilt(Math.sin(gamma * Math.PI / 180),
+                       Math.sin((90 - event.beta) * Math.PI / 180));
+    };
+    window.addEventListener('deviceorientation', this._orientationHandler);
+
+    // iOS only grants motion access from a user gesture.
+    this._gyroGestureHandler = () => { this.enableGyro(); };
+    window.addEventListener('pointerdown', this._gyroGestureHandler, { once: true });
+  }
+
+  _unbindGyroHandlers() {
+    if (!this._gyroListening) return;
+    this._gyroListening = false;
+    window.removeEventListener('deviceorientation', this._orientationHandler);
+    window.removeEventListener('pointerdown', this._gyroGestureHandler);
+  }
+
+  /**
+   * Smooth a raw tilt reading into _tiltX/_tiltY, rotated into screen
+   * space so landscape mode still blows the snow toward the low side.
+   * @param {number} tiltX - sideways tilt, fraction of g, + = right
+   * @param {number} tiltY - forward tilt, fraction of g, + = top away
+   */
+  _updateTilt(tiltX, tiltY) {
+    const angle = (window.screen?.orientation?.angle ?? window.orientation ?? 0);
+    let x = tiltX;
+    let y = tiltY;
+    if (angle === 90) { x = -tiltY; y = tiltX; }
+    else if (angle === -90 || angle === 270) { x = tiltY; y = -tiltX; }
+    else if (angle === 180) { x = -tiltX; y = -tiltY; }
+
+    const a = CONFIG.GYRO_SMOOTHING;
+    this._tiltX += (x - this._tiltX) * a;
+    this._tiltY += (y - this._tiltY) * a;
+    if (Math.abs(this._tiltX) < CONFIG.GYRO_DEAD_ZONE) this._tiltX = 0;
+    if (Math.abs(this._tiltY) < CONFIG.GYRO_DEAD_ZONE) this._tiltY = 0;
+  }
+
   // ---- Lifecycle ----------------------------------------------------------
 
   /**
@@ -695,6 +828,7 @@ class Snowfall {
     document.fonts?.removeEventListener('loadingdone', this._layoutHandler);
     this._resizeObserver?.disconnect();
     this._mutationObserver?.disconnect();
+    this._unbindGyroHandlers();
     this.canvas?.remove();
     this.flakes.length = 0;
     this.sills.length = 0;
