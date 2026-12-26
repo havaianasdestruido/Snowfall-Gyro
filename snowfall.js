@@ -376,19 +376,30 @@ class Snowfall {
    *   user tap (it cannot be granted without a gesture); call
    *   {@link Snowfall#enableGyro} from your own button to ask sooner.
    * @param {number} [options.gyroStrength=1] - multiplier for the tilt wind.
+   * @param {boolean} [options.ignoreTables=false] - table collision
+   *   toggle. By default only the main layout table (body > table) is
+   *   ignored and every other target, tables included, can catch snow.
+   *   Set true to ignore ALL tables: targets that are a table, sit
+   *   inside one, or contain one never catch snow.
    */
   constructor(doms = [], options = {}) {
     this.flakes = [];
     /** @type {Array<{x:number, y:number, w:number, h:number}>} */
     this.sills = [];
-    // Tables never catch snow: a <table> passed as a landing target is
-    // ignored, including the page's main layout table (body > table),
-    // whose top edge would otherwise collect every flake at the top of
-    // the page. Non-table targets inside a table still work.
-    this._doms = Array.from(doms).filter(
-      (dom) => dom && dom.tagName !== 'TABLE' &&
-               !(dom.matches && dom.matches('body > table')),
-    );
+    // The main layout table (body > table) never catches snow: its top
+    // edge would collect every flake at the top of the page. With the
+    // ignoreTables toggle on, no table catches snow in any form --
+    // targets that are a table, sit inside one, or contain one are all
+    // ignored, so flakes fall straight through nested layout tables.
+    const ignoreTables = options.ignoreTables === true;
+    this._doms = Array.from(doms).filter((dom) => {
+      if (!dom) return false;
+      if (dom.matches && dom.matches('body > table')) return false;
+      if (!ignoreTables) return true;
+      return dom.tagName !== 'TABLE' &&
+             !(dom.closest && dom.closest('table')) &&
+             !(dom.querySelector && dom.querySelector('table'));
+    });
     this._destroyed = false;
     this._refreshTimer = undefined;
     this.flakeGrid = new Grid(CONFIG.GRID_CELL_SIZE);
