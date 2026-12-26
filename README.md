@@ -63,8 +63,15 @@ is requested automatically on the first tap; call `enableGyro()` from
 your own button to ask sooner. Devices without sensors (most desktops)
 simply get straight-down snow.
 
-Tables never catch snow, in any form: a landing target is ignored if it
-is a `<table>` (including the main layout table, `body > table`), if it
-sits inside a table, or if it contains one. On sites built out of nested
-layout tables, flakes fall straight through all of them and only land on
-targets completely outside any table.
+The main layout table (`body > table`) never catches snow. For sites
+built out of nested layout tables, there is a toggle to ignore every
+table instead:
+
+```js
+const snowfall = new Snowfall(targets, { ignoreTables: true });
+```
+
+With `ignoreTables: true`, a landing target is ignored if it is a
+`<table>`, sits inside one, or contains one, so flakes fall straight
+through all tables and only land on targets completely outside any
+table. The default (`false`) ignores only the main table.
