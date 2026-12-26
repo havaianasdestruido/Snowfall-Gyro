@@ -63,7 +63,8 @@ is requested automatically on the first tap; call `enableGyro()` from
 your own button to ask sooner. Devices without sensors (most desktops)
 simply get straight-down snow.
 
-Tables never catch snow: passing a `<table>` as a landing target is
-ignored, including the main layout table (`body > table`), so flakes
-fall straight through it instead of piling up on its top edge. Non-table
-targets inside a table (a `fieldset`, a `div`, ...) still collect snow.
+Tables never catch snow, in any form: a landing target is ignored if it
+is a `<table>` (including the main layout table, `body > table`), if it
+sits inside a table, or if it contains one. On sites built out of nested
+layout tables, flakes fall straight through all of them and only land on
+targets completely outside any table.
