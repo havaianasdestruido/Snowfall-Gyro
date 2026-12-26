@@ -381,7 +381,14 @@ class Snowfall {
     this.flakes = [];
     /** @type {Array<{x:number, y:number, w:number, h:number}>} */
     this.sills = [];
-    this._doms = Array.from(doms);
+    // Tables never catch snow: a <table> passed as a landing target is
+    // ignored, including the page's main layout table (body > table),
+    // whose top edge would otherwise collect every flake at the top of
+    // the page. Non-table targets inside a table still work.
+    this._doms = Array.from(doms).filter(
+      (dom) => dom && dom.tagName !== 'TABLE' &&
+               !(dom.matches && dom.matches('body > table')),
+    );
     this._destroyed = false;
     this._refreshTimer = undefined;
     this.flakeGrid = new Grid(CONFIG.GRID_CELL_SIZE);
